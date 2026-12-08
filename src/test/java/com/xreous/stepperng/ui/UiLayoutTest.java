@@ -13,6 +13,7 @@ import com.xreous.stepperng.variable.RegexVariable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -180,5 +181,34 @@ class UiLayoutTest {
         } finally {
             undo.run();
         }
+    }
+
+    @Test
+    void gotoCombosTrackStepsAddedAfterThePanel() throws Exception {
+        StepSequence seq = sequenceWithTwoSteps();
+        Step a = seq.getSteps().get(0);
+        StepConditionPanel[] cp = new StepConditionPanel[1];
+        UiHarness.onEdt(() -> cp[0] = new StepConditionPanel(a));
+        JComboBox<?> thenGoto = UiHarness.field(cp[0], "gotoCombo");
+        JComboBox<?> elseGoto = UiHarness.field(cp[0], "elseGotoCombo");
+        assertEquals(2, thenGoto.getItemCount(), "placeholder + the other step");
+
+        Step c = new Step(seq, "POST /logout");
+        seq.getSteps().add(c);
+        Object selectedBefore = thenGoto.getSelectedItem();
+        UiHarness.onEdt(() -> cp[0].refreshStepCombos());
+        assertEquals(3, thenGoto.getItemCount(), "new step listed in Then goto");
+        assertEquals(3, elseGoto.getItemCount(), "new step listed in Else goto");
+        assertEquals("3: POST /logout", thenGoto.getItemAt(2).toString());
+
+        // An unchanged list is left as is rather than rebuilt.
+        Object third = thenGoto.getItemAt(2);
+        UiHarness.onEdt(() -> cp[0].refreshStepCombos());
+        assertSame(third, thenGoto.getItemAt(2));
+        assertEquals(selectedBefore.toString(), thenGoto.getSelectedItem().toString());
+
+        seq.getSteps().remove(c);
+        UiHarness.onEdt(() -> cp[0].refreshStepCombos());
+        assertEquals(2, thenGoto.getItemCount(), "removed step dropped");
     }
 }

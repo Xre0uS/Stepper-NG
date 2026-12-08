@@ -220,6 +220,8 @@ public class StepConditionPanel extends JPanel {
     }
 
     private void rebuildGotoCombo(JComboBox<StepRef> combo, String selectedStepIdOrTitle) {
+        // Left alone when unchanged, so frequent step updates do not close an open dropdown.
+        if (comboMatchesSiblings(combo)) return;
         boolean wasUpdating = updating;
         updating = true;
         try {
@@ -244,6 +246,20 @@ public class StepConditionPanel extends JPanel {
         } finally {
             updating = wasUpdating;
         }
+    }
+
+    private boolean comboMatchesSiblings(JComboBox<StepRef> combo) {
+        if (combo.getItemCount() == 0 || combo.getItemAt(0) != StepRef.NONE_GOTO) return false;
+        List<Step> siblings = step.getSequence() != null ? step.getSequence().getSteps() : List.of();
+        int idx = 1;
+        for (int i = 0; i < siblings.size(); i++) {
+            Step s = siblings.get(i);
+            if (s == step) continue;
+            if (idx >= combo.getItemCount()) return false;
+            StepRef existing = combo.getItemAt(idx++);
+            if (existing.getStep() != s || !existing.toString().equals(new StepRef(s, i + 1).toString())) return false;
+        }
+        return idx == combo.getItemCount();
     }
 
     private static String selectedStepId(JComboBox<StepRef> combo) {
