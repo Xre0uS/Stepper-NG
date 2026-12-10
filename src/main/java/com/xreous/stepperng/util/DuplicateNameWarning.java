@@ -14,11 +14,13 @@ import java.awt.Component;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -120,25 +122,117 @@ public final class DuplicateNameWarning {
 
     /**
      * Explains why {@code identifier} in {@code step} is flagged, or returns null if it is not.
-     * Used for cell tooltips and highlighting.
+     * Used for cell tooltips and highlighting, so it is called on every paint of an identifier
+     * cell: results come from a per-sequence {@link CollisionIndex} and repeat calls allocate nothing.
      */
     public static String describeStepVariableCollision(Step step, String identifier) {
         if (step == null || identifier == null || identifier.isBlank()) return null;
-        String key = identifier.toLowerCase(Locale.ROOT);
+        return indexFor(step).describe(step, identifier);
+    }
+
+    private static String buildDescription(String identifier, List<String> inStep, Set<String> variants) {
         List<String> parts = new ArrayList<>();
-        List<String> inStep = findStepCollisions(identifiersOf(step)).get(key);
         if (inStep != null) {
             parts.add("This step defines \"" + identifier + "\" " + inStep.size()
                     + " times. Only the last one is used when $VAR:" + identifier + "$ is resolved.");
         }
-        if (step.getSequence() != null) {
-            Set<String> variants = findCaseVariants(identifiersOf(step.getSequence())).get(key);
-            if (variants != null) {
-                parts.add("Spellings " + String.join(", ", quoteAll(variants)) + " differ only by case. They are"
-                        + " substituted and synced as separate values, but published-variable lookup treats them as one.");
-            }
+        if (variants != null) {
+            parts.add("Spellings " + String.join(", ", quoteAll(variants)) + " differ only by case. They are"
+                    + " substituted and synced as separate values, but published-variable lookup treats them as one.");
         }
         return parts.isEmpty() ? null : String.join("\n", parts);
+    }
+
+    // --- collision cache -----------------------------------------------------------------
+
+    /** The cached index for the step's sequence, rebuilt when stale; uncached for a step with no sequence. */
+    private static CollisionIndex indexFor(Step step) {
+        StepSequence seq = step.getSequence();
+        if (seq == null) return new CollisionIndex(null, step);
+        if (seq.getCollisionIndex() instanceof CollisionIndex idx && idx.isCurrent(seq, step)) return idx;
+        CollisionIndex idx = new CollisionIndex(seq, step);
+        seq.setCollisionIndex(idx);
+        return idx;
+    }
+
+    /**
+     * Collision results for one sequence, plus a flat snapshot of its (step, identifier) pairs in
+     * order. {@link #isCurrent} compares the snapshot against the live lists without allocating,
+     * so any add, remove, rename or reorder (including paths that fire no event, such as
+     * {@code setIdentifier} or direct edits to the step list) rebuilds the index on the next lookup.
+     * Held on the sequence itself so it goes when the sequence does.
+     */
+    private static final class CollisionIndex {
+        private static final String NONE = new String("");
+
+        private final Step[] owners;
+        private final String[] ids;
+        private final Map<Step, Map<String, List<String>>> inStep = new IdentityHashMap<>();
+        private final Map<String, Set<String>> caseVariants;
+        /** Memoised descriptions per step and exact spelling; {@link #NONE} marks "no collision". */
+        private final Map<Step, Map<String, String>> descriptions = new IdentityHashMap<>();
+
+        CollisionIndex(StepSequence seq, Step lone) {
+            List<Step> ownerList = new ArrayList<>();
+            List<String> idList = new ArrayList<>();
+            if (seq != null) {
+                for (Step s : seq.getSteps()) collect(s, ownerList, idList);
+            } else {
+                collect(lone, ownerList, idList);
+            }
+            owners = ownerList.toArray(new Step[0]);
+            ids = idList.toArray(new String[0]);
+            caseVariants = seq != null ? findCaseVariants(idList) : Map.of();
+        }
+
+        private void collect(Step s, List<Step> ownerList, List<String> idList) {
+            List<String> stepIds = identifiersOf(s);
+            for (String id : stepIds) { ownerList.add(s); idList.add(id); }
+            Map<String, List<String>> c = findStepCollisions(stepIds);
+            if (!c.isEmpty()) inStep.put(s, c);
+        }
+
+        boolean isCurrent(StepSequence seq, Step lone) {
+            try {
+                int pos = 0;
+                if (seq != null) {
+                    List<Step> steps = seq.getSteps();
+                    for (int i = 0; i < steps.size(); i++) {
+                        pos = match(steps.get(i), pos);
+                        if (pos < 0) return false;
+                    }
+                } else {
+                    pos = match(lone, pos);
+                    if (pos < 0) return false;
+                }
+                return pos == ids.length;
+            } catch (IndexOutOfBoundsException concurrentEdit) {
+                return false;
+            }
+        }
+
+        /** Advances past {@code s}'s identifiers if they match the snapshot; -1 on any difference. */
+        private int match(Step s, int pos) {
+            List<StepVariable> vars = s.getVariableManager().getVariables();
+            for (int j = 0; j < vars.size(); j++, pos++) {
+                if (pos >= ids.length || owners[pos] != s
+                        || !Objects.equals(ids[pos], vars.get(j).getIdentifier())) return -1;
+            }
+            return pos;
+        }
+
+        synchronized String describe(Step step, String identifier) {
+            Map<String, String> forStep = descriptions.computeIfAbsent(step, k -> new HashMap<>());
+            String d = forStep.get(identifier);
+            if (d == null) {
+                String key = identifier.toLowerCase(Locale.ROOT);
+                Map<String, List<String>> c = inStep.get(step);
+                d = buildDescription(identifier, c != null ? c.get(key) : null, caseVariants.get(key));
+                if (d == null) d = NONE;
+                forStep.put(identifier, d);
+            }
+            return d == NONE ? null : d;
+        }
     }
 
     /** Non-blocking warning after a step variable is added or renamed. */

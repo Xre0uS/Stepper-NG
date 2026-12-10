@@ -81,4 +81,36 @@ class DuplicateNameWarningTest {
         assertTrue(d.contains("differ only by case"), d);
         assertEquals(1, DuplicateNameWarning.summariseStepVariables(seq).size());
     }
+
+    @Test
+    void describeReusesCachedResultUntilIdentifiersChange() {
+        StepSequence seq = new StepSequence("Login");
+        Step a = step(seq, "a");
+        Step b = step(seq, "b");
+        RegexVariable lower = new RegexVariable("jwt", "x");
+        RegexVariable upper = new RegexVariable("JWT", "y");
+        a.getVariableManager().addVariable(lower);
+        b.getVariableManager().addVariable(upper);
+
+        String first = DuplicateNameWarning.describeStepVariableCollision(b, "JWT");
+        assertNotNull(first);
+        assertSame(first, DuplicateNameWarning.describeStepVariableCollision(b, "JWT"), "repeat paint hits the cache");
+
+        // setIdentifier fires no event; the snapshot check still sees the rename.
+        upper.setIdentifier("other");
+        assertNull(DuplicateNameWarning.describeStepVariableCollision(b, "other"));
+        assertNull(DuplicateNameWarning.describeStepVariableCollision(a, "jwt"));
+
+        upper.setIdentifier("Jwt");
+        assertNotNull(DuplicateNameWarning.describeStepVariableCollision(a, "jwt"));
+
+        // Direct edits to the step list, as import and drag-and-drop do, also invalidate it.
+        seq.getSteps().remove(b);
+        assertNull(DuplicateNameWarning.describeStepVariableCollision(a, "jwt"));
+
+        a.getVariableManager().addVariable(new PromptVariable("jwt"));
+        assertTrue(DuplicateNameWarning.describeStepVariableCollision(a, "jwt").contains("2 times"));
+        a.getVariableManager().removeVariable(lower);
+        assertNull(DuplicateNameWarning.describeStepVariableCollision(a, "jwt"));
+    }
 }
